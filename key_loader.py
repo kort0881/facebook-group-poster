@@ -4,6 +4,7 @@
 Скопированы из proxy-auto-checker/post_to_telegram.py
 """
 import os
+import re
 import urllib.parse
 from datetime import datetime
 
@@ -21,19 +22,12 @@ def clean_key(k: str) -> str:
 
 
 def fix_universal(key: str) -> str:
+    """Заменяет type=xhttp на type=http, не трогая остальные параметры."""
     key = key.strip()
     if not key.startswith("vless://") or "type=xhttp" not in key:
         return key
     try:
-        parsed = urllib.parse.urlparse(key)
-        query = urllib.parse.parse_qs(parsed.query)
-        if query.get("type", [""])[0].lower() == "xhttp":
-            query["type"] = ["http"]
-        new_query = urllib.parse.urlencode(query, doseq=True)
-        return urllib.parse.urlunparse((
-            parsed.scheme, parsed.netloc, parsed.path,
-            parsed.params, new_query, parsed.fragment,
-        ))
+        return re.sub(r'([?&]type=)xhttp\b', r'\1http', key, flags=re.IGNORECASE)
     except Exception:
         return key
 
@@ -66,6 +60,8 @@ def load_premium_keys():
 
 
 def load_fallback_keys():
+    if not os.path.exists(RESULTS_FOLDER):
+        return [], None, None
     verified_files = [
         f for f in os.listdir(RESULTS_FOLDER)
         if f.startswith("verified_") and f.endswith(".txt")
