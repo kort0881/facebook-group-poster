@@ -184,7 +184,6 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
                 await page.wait_for_timeout(2500)
             else:
                 log("⚠️ Кнопка не найдена, пробуем открыть композер через диалог...")
-                # Иногда композер уже открыт (role=dialog)
                 pass
 
             # --- Поиск редактора ---
@@ -230,24 +229,46 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
 
             # --- Кнопка публикации ---
             log("🚀 Ищем кнопку публикации...")
-            publish_selectors = [
-                '[role="dialog"] div[role="button"]:has-text("Опубликовать")',
-                '[role="dialog"] div[role="button"]:has-text("Publish")',
-                '[role="dialog"] div[role="button"]:has-text("Post")',
-                'div[role="button"]:has-text("Опубликовать")',
-                'div[role="button"]:has-text("Publish")',
-                'div[role="button"]:has-text("Post")',
-            ]
-            publish_btn = await _try_selectors(page, publish_selectors, "кнопка публикации", timeout=5000)
+            publish_btn = page.get_by_role(
+                "button",
+                name=re.compile(r"Опубликовать|Поделиться|Publish|Post", re.I)
+            ).last
 
-            if not publish_btn:
-                log("❌ Кнопка публикации не найдена")
-                await page.screenshot(path="fb_error_publish.png")
-                with open("fb_error_publish.html", "w", encoding="utf-8") as f:
-                    f.write(await page.content())
-                return False
+            try:
+                await publish_btn.wait_for(state="visible", timeout=10000)
+                await publish_btn.click(force=True)
+                log("✅ Кнопка публикации нажата")
+            except Exception:
+                publish_selectors = [
+                    '[role="dialog"] div[role="button"]:has-text("Опубликовать")',
+                    '[role="dialog"] div[role="button"]:has-text("Поделиться")',
+                    '[role="dialog"] div[role="button"]:has-text("Publish")',
+                    '[role="dialog"] div[role="button"]:has-text("Post")',
+                    'div[role="button"][aria-label="Опубликовать"]',
+                    'div[role="button"][aria-label="Publish"]',
+                    'div[role="button"][aria-label="Post"]',
+                ]
+                publish_btn = None
+                for sel in publish_selectors:
+                    try:
+                        loc = page.locator(sel).last
+                        await loc.wait_for(state="visible", timeout=3000)
+                        publish_btn = loc
+                        log(f"✅ Найдена кнопка: {sel}")
+                        break
+                    except Exception:
+                        continue
 
-            await publish_btn.click()
+                if not publish_btn:
+                    log("❌ Кнопка публикации не найдена")
+                    await page.screenshot(path="fb_error_publish.png")
+                    with open("fb_error_publish.html", "w", encoding="utf-8") as f:
+                        f.write(await page.content())
+                    return False
+
+                await publish_btn.click(force=True)
+                log("✅ Кнопка публикации нажата")
+
             await page.wait_for_timeout(5000)
 
             log("✅ Пост опубликован!")
