@@ -8,6 +8,7 @@ on:
 jobs:
   post:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout proxy-auto-checker
         uses: actions/checkout@v4
@@ -26,21 +27,35 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('facebook-group-poster/requirements.txt') }}
+
       - name: Install dependencies
         run: |
           pip install -r facebook-group-poster/requirements.txt
-          # Playwright browsers
-          python -m playwright install chromium
+          python -m playwright install --with-deps chromium
 
       - name: Copy assets from proxy-auto-checker
         run: |
-          cp -r proxy-auto-checker/results facebook-group-poster/ 2>/dev/null || echo "⚠️ results/ не существует"
-          cp -r proxy-auto-checker/checked facebook-group-poster/ 2>/dev/null || echo "⚠️ checked/ не существует"
-          cp proxy-auto-checker/cover_public.jpg facebook-group-poster/ 2>/dev/null || echo "⚠️ cover_public.jpg не найден"
+          mkdir -p facebook-group-poster/results facebook-group-poster/checked
+          cp -rn proxy-auto-checker/results/. facebook-group-poster/results/ 2>/dev/null || true
+          cp -rn proxy-auto-checker/checked/. facebook-group-poster/checked/ 2>/dev/null || true
+          cp -n proxy-auto-checker/cover_public.jpg facebook-group-poster/ 2>/dev/null || true
+
+      - name: Check secrets
+        run: |
+          if [ -z "${{ secrets.FACEBOOK_COOKIES_B64 }}" ]; then
+            echo "❌ FACEBOOK_COOKIES_B64 не задан"
+            exit 1
+          fi
 
       - name: Run Facebook poster
         env:
           FACEBOOK_COOKIES_B64: ${{ secrets.FACEBOOK_COOKIES_B64 }}
+          FB_GROUP_ID: ${{ vars.FB_GROUP_ID || '2478873955927710' }}
         run: |
           cd facebook-group-poster
           python post_to_facebook.py
@@ -51,6 +66,6 @@ jobs:
         with:
           name: fb-debug
           path: |
-            fb_*.png
-            fb_*.html
+            facebook-group-poster/fb_*.png
+            facebook-group-poster/fb_*.html
           if-no-files-found: ignore
