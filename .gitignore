@@ -1,1 +1,71 @@
-__pycache__/
+name: Facebook Poster
+
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout proxy-auto-checker
+        uses: actions/checkout@v4
+        with:
+          repository: kort0881/proxy-auto-checker
+          path: proxy-auto-checker
+
+      - name: Checkout facebook poster
+        uses: actions/checkout@v4
+        with:
+          repository: kort0881/facebook-group-poster
+          path: facebook-group-poster
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('facebook-group-poster/requirements.txt') }}
+
+      - name: Install dependencies
+        run: |
+          pip install -r facebook-group-poster/requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Copy assets from proxy-auto-checker
+        run: |
+          mkdir -p facebook-group-poster/results facebook-group-poster/checked
+          cp -rn proxy-auto-checker/results/. facebook-group-poster/results/ 2>/dev/null || true
+          cp -rn proxy-auto-checker/checked/. facebook-group-poster/checked/ 2>/dev/null || true
+          cp -n proxy-auto-checker/cover_public.jpg facebook-group-poster/ 2>/dev/null || true
+
+      - name: Check secrets
+        run: |
+          if [ -z "${{ secrets.FACEBOOK_COOKIES_B64 }}" ]; then
+            echo "❌ FACEBOOK_COOKIES_B64 не задан"
+            exit 1
+          fi
+
+      - name: Run Facebook poster
+        env:
+          FACEBOOK_COOKIES_B64: ${{ secrets.FACEBOOK_COOKIES_B64 }}
+          FB_GROUP_ID: ${{ vars.FB_GROUP_ID || '2478873955927710' }}
+        run: |
+          cd facebook-group-poster
+          python post_to_facebook.py
+
+      - name: Upload debug artifacts (if failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fb-debug
+          path: |
+            facebook-group-poster/fb_*.png
+            facebook-group-poster/fb_*.html
+          if-no-files-found: ignore
