@@ -9,6 +9,7 @@ import json
 import base64
 import time
 import random
+import re
 from datetime import datetime
 
 from key_loader import (
@@ -71,6 +72,19 @@ def build_post_text(total_keys, public_count):
     )
 
 
+async def _try_selectors(page, selectors, what, timeout=5000):
+    """Перебирает селекторы и возвращает первый видимый локатор или None."""
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            await loc.wait_for(state="visible", timeout=timeout)
+            log(f"✅ Найден {what}: {sel}")
+            return loc
+        except Exception:
+            continue
+    return None
+
+
 async def post_with_playwright(post_text: str, file_path: str | None = None) -> bool:
     """Публикация через Playwright (Facebook не детектит)."""
     from playwright.async_api import async_playwright
@@ -83,6 +97,9 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
         except Exception as e:
             log(f"❌ Ошибка загрузки кук: {e}")
             return False
+    else:
+        log("❌ FACEBOOK_COOKIES_B64 пуста")
+        return False
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(
@@ -104,6 +121,7 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
         )
 
         # Ставим куки
+        added = 0
         for c in cookies:
             try:
                 cookie = {
@@ -124,143 +142,113 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
                 if "facebook" not in cookie["domain"] and "fbcdn" not in cookie["domain"]:
                     continue
                 await context.add_cookies([cookie])
+                added += 1
             except Exception:
                 pass
+        log(f"✅ Установлено кук: {added}/{len(cookies)}")
 
         page = await context.new_page()
 
         try:
-            # Загружаем группу
             url = f"https://www.facebook.com/groups/{FB_GROUP_ID}/"
             log(f"🌐 Открываем: {url}")
-            await page.goto(url, wait_until="networkidle", timeout=30000)
+            await page.goto(url, wait_until="domcontentloaded", timeout=45000)
             await page.wait_for_timeout(3000)
 
-            # Пробуем найти кнопку создания поста
+            # Проверка: не редиректнуло ли на логин
+            if "login" in page.url or await page.locator('input[name="email"]').count() > 0:
+                log(f"❌ Куки невалидны — редирект на логин ({page.url})")
+                await page.screenshot(path="fb_error_login.png")
+                with open("fb_error_login.html", "w", encoding="utf-8") as f:
+                    f.write(await page.content())
+                return False
+
+            log(f"📍 Текущий URL: {page.url}")
+
+            # --- Поиск кнопки создания поста ---
             log("🔍 Ищем поле ввода...")
-
-            # Стратегия: ищем ссылку на создание поста
             create_selectors = [
+                'div[role="button"]:has-text("Написать что-нибудь")',
+                'div[role="button"]:has-text("Write something")',
+                'div[role="button"]:has-text("Создать публикацию")',
+                'div[role="button"]:has-text("Create post")',
+                'span:has-text("Написать что-нибудь")',
+                'span:has-text("Write something")',
                 'a[href*="composer"]',
-                'a[href*="publish"]',
-                '[role="button"]:has-text("нового")',
-                '[role="button"]:has-text("Write")',
-                '[role="button"]:has-text("What")',
-                '[role="button"]:has-text("поделиться")',
-                '[data-pagelet="Group"] [role="button"]',
-                '//div[@role="button"]//span[contains(text(), "нового")]/..',
-                '//div[@role="button"]//span[contains(text(), "Write")]/..',
+                '[data-pagelet="Group"] div[role="button"]',
             ]
+            create_btn = await _try_selectors(page, create_selectors, "кнопка создания поста", timeout=4000)
 
-            create_btn = None
-            for sel in create_selectors:
-                try:
-                    if sel.startswith("//"):
-                        from playwright.async_api import expect
-                        create_btn = page.locator(sel).first
-                    else:
-                        create_btn = page.locator(sel).first
-
-                    if await create_btn.is_visible(timeout=3000):
-                        log(f"✅ Найдена кнопка: {sel}")
-                        break
-                    create_btn = None
-                except Exception:
-                    create_btn = None
-
-            if not create_btn:
-                log("⚠️ Кнопка не найдена, пробуем прямой URL...")
-                await page.goto(
-                    f"https://www.facebook.com/groups/{FB_GROUP_ID}/publish",
-                    wait_until="networkidle",
-                    timeout=30000,
-                )
-                await page.wait_for_timeout(3000)
-            else:
+            if create_btn:
                 await create_btn.click()
-                await page.wait_for_timeout(3000)
+                await page.wait_for_timeout(2500)
+            else:
+                log("⚠️ Кнопка не найдена, пробуем открыть композер через диалог...")
+                # Иногда композер уже открыт (role=dialog)
+                pass
 
-            # Ищем редактор
+            # --- Поиск редактора ---
             log("✏️ Ищем редактор...")
-            editor = None
             editor_selectors = [
-                '[role="textbox"][contenteditable="true"]',
-                '[contenteditable="true"]',
-                '[data-lexical-editor="true"]',
-                '[role="dialog"] [contenteditable="true"]',
-                'div[role="dialog"] div[contenteditable="true"]',
+                '[role="dialog"] div[contenteditable="true"][role="textbox"]',
+                '[role="dialog"] div[contenteditable="true"]',
+                'div[contenteditable="true"][role="textbox"]',
+                'div[contenteditable="true"][data-lexical-editor="true"]',
+                'div[contenteditable="true"]',
             ]
-
-            for sel in editor_selectors:
-                try:
-                    editor = page.locator(sel).first
-                    if await editor.is_visible(timeout=5000):
-                        log(f"✅ Найден редактор: {sel}")
-                        break
-                    editor = None
-                except Exception:
-                    editor = None
+            editor = await _try_selectors(page, editor_selectors, "редактор", timeout=10000)
 
             if not editor:
                 log("❌ Редактор не найден")
                 await page.screenshot(path="fb_error_editor.png")
+                with open("fb_error_editor.html", "w", encoding="utf-8") as f:
+                    f.write(await page.content())
                 return False
 
             await editor.click()
             await page.wait_for_timeout(500)
 
-            # Вводим текст
+            # --- Ввод текста (без Enter — чтобы не опубликовать раньше времени) ---
             log("✏️ Вводим текст...")
-            for line in post_text.split("\n"):
-                await editor.type(line, delay=50)
-                await page.keyboard.press("Enter")
-                await page.wait_for_timeout(200)
-
+            await page.keyboard.insert_text(post_text)
+            await page.wait_for_timeout(1000)
             log("✅ Текст введён")
 
-            # Прикрепляем файл если есть
+            # --- Прикрепляем файл ---
             if file_path and os.path.exists(file_path):
                 log(f"📎 Прикрепляем файл: {file_path}")
                 try:
                     file_input = page.locator('input[type="file"]').first
-                    if await file_input.is_visible(timeout=3000):
-                        await file_input.set_input_files(file_path)
-                        log("✅ Файл прикреплён")
-                        await page.wait_for_timeout(2000)
+                    await file_input.wait_for(state="attached", timeout=5000)
+                    await file_input.set_input_files(file_path)
+                    log("✅ Файл прикреплён")
+                    await page.wait_for_timeout(3000)
                 except Exception as e:
                     log(f"⚠️ Ошибка файла: {e}")
 
             await page.wait_for_timeout(1000)
 
-            # Ищем кнопку публикации
+            # --- Кнопка публикации ---
             log("🚀 Ищем кнопку публикации...")
             publish_selectors = [
-                '[role="button"]:has-text("Опубликовать")',
-                '[role="button"]:has-text("Publish")',
-                '[role="button"]:has-text("Post")',
-                '[role="dialog"] [role="button"]:has-text("Опубликовать")',
-                '[role="dialog"] [role="button"]:has-text("Publish")',
-                '[role="dialog"] div[role="button"]:last-child',
+                '[role="dialog"] div[role="button"]:has-text("Опубликовать")',
+                '[role="dialog"] div[role="button"]:has-text("Publish")',
+                '[role="dialog"] div[role="button"]:has-text("Post")',
+                'div[role="button"]:has-text("Опубликовать")',
+                'div[role="button"]:has-text("Publish")',
+                'div[role="button"]:has-text("Post")',
             ]
-
-            publish_btn = None
-            for sel in publish_selectors:
-                try:
-                    publish_btn = page.locator(sel).first
-                    if await publish_btn.is_visible(timeout=3000):
-                        log(f"✅ Найдена кнопка: {sel}")
-                        break
-                    publish_btn = None
-                except Exception:
-                    publish_btn = None
+            publish_btn = await _try_selectors(page, publish_selectors, "кнопка публикации", timeout=5000)
 
             if not publish_btn:
                 log("❌ Кнопка публикации не найдена")
                 await page.screenshot(path="fb_error_publish.png")
+                with open("fb_error_publish.html", "w", encoding="utf-8") as f:
+                    f.write(await page.content())
                 return False
 
             await publish_btn.click()
-            await page.wait_for_timeout(3000)
+            await page.wait_for_timeout(5000)
 
             log("✅ Пост опубликован!")
             await page.screenshot(path="fb_success.png")
@@ -270,6 +258,8 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
             log(f"❌ Ошибка: {e}")
             try:
                 await page.screenshot(path="fb_error.png")
+                with open("fb_error.html", "w", encoding="utf-8") as f:
+                    f.write(await page.content())
             except Exception:
                 pass
             return False
@@ -289,7 +279,6 @@ def main():
         log("❌ FACEBOOK_COOKIES_B64 не установлена")
         return 1
 
-    # 1. Загружаем ключи
     log("\n📥 Загрузка ключей...")
     all_keys, key_stats, source_info = load_keys()
     if not all_keys:
@@ -300,12 +289,10 @@ def main():
     log(f"📦 Всего ключей: {total_keys}")
     log(f"📂 Источник: {source_info}")
 
-    # 2. Создаём публичный файл
     log("\n📄 Создание публичного файла...")
     public_file, public_count = create_public_file(all_keys, key_stats)
     log(f"✅ Создан файл: {public_file} ({public_count} ключей)")
 
-    # 3. Текст поста
     post_text = build_post_text(total_keys, public_count)
     log(f"\n📝 Текст поста:\n{post_text}\n")
 
@@ -313,7 +300,6 @@ def main():
         log("⚙️ DRY_RUN: пропускаем")
         return 0
 
-    # 4. Публикуем через Playwright
     log("\n🚀 Публикация через Playwright...")
     import asyncio
     success = asyncio.run(post_with_playwright(post_text, public_file))
