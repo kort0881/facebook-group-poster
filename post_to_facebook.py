@@ -170,14 +170,13 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
             # --- Поиск кнопки создания поста ---
             log("🔍 Ищем поле ввода...")
             create_selectors = [
+                'div[role="button"]:has-text("Напишите что-нибудь")',
+                'span:has-text("Напишите что-нибудь")',
                 'div[role="button"]:has-text("Написать что-нибудь")',
                 'div[role="button"]:has-text("Write something")',
-                'div[role="button"]:has-text("Создать публикацию")',
-                'div[role="button"]:has-text("Create post")',
-                'span:has-text("Написать что-нибудь")',
                 'span:has-text("Write something")',
+                'div[role="button"]:has-text("Create post")',
                 'a[href*="composer"]',
-                '[data-pagelet="Group"] div[role="button"]',
             ]
             create_btn = await _try_selectors(page, create_selectors, "кнопка создания поста", timeout=4000)
 
@@ -229,35 +228,37 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
                         await doc_input.last.set_input_files(file_path)
                         attached = True
 
-                    # 2) Открываем вложение через меню композера: Ещё -> Файлы
+                    # 2) Панель вложений композера: Другие параметры -> Файл -> Выбрать файл
                     if not attached:
-                        for txt in ("Ещё", "Еще", "More"):
+                        for name in ("Другие параметры публикации", "Дополните публикацию"):
                             btn = page.locator(
-                                f'[role="dialog"] [role="button"]:has-text("{txt}")'
-                            ).last
+                                f'[role="dialog"] [role="button"][aria-label*="{name}"], '
+                                f'[role="dialog"] [role="button"]:has-text("{name}")'
+                            )
                             try:
                                 if await btn.count() > 0:
-                                    await btn.click(timeout=3000)
+                                    await btn.last.click(timeout=3000)
                                     await page.wait_for_timeout(1200)
                                     break
                             except Exception:
                                 continue
-                        for txt in ("Файлы", "Файл", "Files", "File"):
-                            item = page.locator(
-                                f'[role="menuitem"]:has-text("{txt}"), '
-                                f'[role="dialog"] [role="button"]:has-text("{txt}")'
-                            ).last
-                            try:
-                                if await item.count() == 0:
-                                    continue
-                                async with page.expect_file_chooser(timeout=5000) as fc_info:
-                                    await item.click(timeout=3000)
+                        file_item = page.get_by_text("Файл", exact=True)
+                        try:
+                            if await file_item.count() > 0:
+                                await file_item.last.click(timeout=3000)
+                                await page.wait_for_timeout(1500)
+                        except Exception:
+                            pass
+                        choose = page.get_by_role("button", name="Выбрать файл")
+                        try:
+                            if await choose.count() > 0:
+                                async with page.expect_file_chooser(timeout=8000) as fc_info:
+                                    await choose.last.click(timeout=3000)
                                 chooser = await fc_info.value
                                 await chooser.set_files(file_path)
                                 attached = True
-                                break
-                            except Exception:
-                                continue
+                        except Exception:
+                            pass
 
                     # 3) Запасной путь: любой input, не заточенный под image/video
                     if not attached:
@@ -279,11 +280,12 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
 
             await page.wait_for_timeout(1000)
 
-            # --- Кнопка публикации ---
+            # --- Кнопка публикации (только внутри диалога композера) ---
             log("🚀 Ищем кнопку публикации...")
-            publish_btn = page.get_by_role(
+            composer = page.locator('[role="dialog"]:visible:has(div[contenteditable="true"])').last
+            publish_btn = composer.get_by_role(
                 "button",
-                name=re.compile(r"Опубликовать|Поделиться|Publish|Post", re.I)
+                name=re.compile(r"^(Отправить|Опубликовать|Поделиться|Publish|Post)$", re.I),
             ).last
 
             try:
@@ -292,6 +294,7 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
                 log("✅ Кнопка публикации нажата")
             except Exception:
                 publish_selectors = [
+                    '[role="dialog"] div[role="button"]:has-text("Отправить")',
                     '[role="dialog"] div[role="button"]:has-text("Опубликовать")',
                     '[role="dialog"] div[role="button"]:has-text("Поделиться")',
                     '[role="dialog"] div[role="button"]:has-text("Publish")',
