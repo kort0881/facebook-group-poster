@@ -47,8 +47,8 @@ jobs:
 
       - name: Check secrets
         run: |
-          if [ -z "${{ secrets.FACEBOOK_COOKIES_B64 }}" ]; then
-            echo "❌ FACEBOOK_COOKIES_B64 не задан"
+          if [ -z "${{ secrets.FACEBOOK_COOKIES_B64 }}" ] && [ -z "${{ secrets.FB_PAGE_TOKEN }}" ]; then
+            echo "❌ Нет ни FACEBOOK_COOKIES_B64, ни FB_PAGE_TOKEN"
             exit 1
           fi
 
@@ -56,6 +56,11 @@ jobs:
         env:
           FACEBOOK_COOKIES_B64: ${{ secrets.FACEBOOK_COOKIES_B64 }}
           FB_GROUP_ID: ${{ vars.FB_GROUP_ID || '2478873955927710' }}
+          FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          FB_KEYS_URL: ${{ vars.FB_KEYS_URL }}
+          VK_TOKEN: ${{ secrets.VK_TOKEN }}
+          VK_OWNER_ID: ${{ vars.VK_OWNER_ID }}
         run: |
           cd facebook-group-poster
           python post_to_facebook.py

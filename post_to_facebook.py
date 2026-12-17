@@ -49,6 +49,12 @@ def load_keys():
 DRY_RUN = os.environ.get("FB_DRY_RUN", "0") == "1"
 COOKIES_B64 = os.environ.get("FACEBOOK_COOKIES_B64", "")
 FB_GROUP_ID = os.environ.get("FB_GROUP_ID", "2478873955927710")
+# Постинг на Страницу через Graph API (Page-токен). Если заданы оба — приоритет у Страницы.
+FB_PAGE_ID = os.environ.get("FB_PAGE_ID", "")
+FB_PAGE_TOKEN = os.environ.get("FB_PAGE_TOKEN", "")
+FB_KEYS_URL = os.environ.get("FB_KEYS_URL", "")
+VK_TOKEN = os.environ.get("VK_TOKEN", "")
+VK_OWNER_ID = os.environ.get("VK_OWNER_ID", "")
 
 WORK_DIR = os.path.dirname(os.path.abspath(__file__))
 RESULTS_FOLDER = os.path.join(WORK_DIR, "results")
@@ -343,6 +349,63 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
             await browser.close()
 
 
+def post_to_page_graph(message: str, link: str = "") -> bool:
+    """Публикация на Страницу через Graph API (без браузера и кук)."""
+    import urllib.parse
+    import urllib.request
+
+    data = {"message": message, "access_token": FB_PAGE_TOKEN}
+    if link:
+        data["link"] = link
+    body = urllib.parse.urlencode(data).encode()
+    req = urllib.request.Request(
+        f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/feed", data=body, method="POST"
+    )
+    try:
+        resp = urllib.request.urlopen(req, timeout=40).read().decode("utf-8", "replace")
+    except Exception as e:
+        detail = ""
+        try:
+            reader = getattr(e, "read", None)
+            if reader:
+                detail = reader().decode("utf-8", "replace")
+        except Exception:
+            pass
+        log(f"❌ Graph API ошибка: {e} {detail[:500]}")
+        return False
+    log(f"✅ Ответ Graph API: {resp[:300]}")
+    try:
+        ok = "id" in json.loads(resp)
+    except Exception:
+        ok = False
+    return ok
+
+
+def post_to_vk(message: str) -> bool:
+    """Публикация на стену ВК-сообщества (групповой токен)."""
+    import urllib.parse
+    import urllib.request
+
+    data = {"owner_id": VK_OWNER_ID, "from_group": "1", "message": message, "v": "5.199"}
+    if VK_TOKEN.startswith("vk1."):
+        data["access_token"] = VK_TOKEN
+    else:
+        data["access_token"] = VK_TOKEN
+    body = urllib.parse.urlencode(data).encode()
+    req = urllib.request.Request("https://api.vk.com/method/wall.post", data=body, method="POST")
+    try:
+        resp = urllib.request.urlopen(req, timeout=40).read().decode("utf-8", "replace")
+    except Exception as e:
+        log(f"❌ VK ошибка: {e}")
+        return False
+    log(f"✅ Ответ VK API: {resp[:300]}")
+    try:
+        j = json.loads(resp)
+        return "response" in j and "post_id" in (j["response"] or {})
+    except Exception:
+        return False
+
+
 def main():
     log("=" * 70)
     log("📘 FACEBOOK GROUP POSTER v4 (Playwright)")
@@ -351,8 +414,8 @@ def main():
     if DRY_RUN:
         log("⚙️ Режим DRY_RUN\n")
 
-    if not COOKIES_B64:
-        log("❌ FACEBOOK_COOKIES_B64 не установлена")
+    if not COOKIES_B64 and not (FB_PAGE_ID and FB_PAGE_TOKEN):
+        log("❌ Ни кук, ни Page-токена (FACEBOOK_COOKIES_B64 / FB_PAGE_ID+FB_PAGE_TOKEN)")
         return 1
 
     log("\n📥 Загрузка ключей...")
@@ -375,6 +438,23 @@ def main():
     if DRY_RUN:
         log("⚙️ DRY_RUN: пропускаем")
         return 0
+
+    if FB_PAGE_ID and FB_PAGE_TOKEN:
+        log(f"\n🚀 Публикация на Страницу {FB_PAGE_ID} через Graph API...")
+        msg = post_text
+        if FB_KEYS_URL:
+            msg = post_text + f"\n\n🔗 Все ключи: {FB_KEYS_URL}"
+        ok = post_to_page_graph(msg, FB_KEYS_URL or "")
+        if ok:
+            log("\n✅ Пост на Странице опубликован")
+        else:
+            log("\n❌ Не удалось опубликовать на Страницу")
+        if VK_TOKEN and VK_OWNER_ID:
+            log(f"\n🚀 Публикация в ВК (owner {VK_OWNER_ID})...")
+            vk_ok = post_to_vk(msg)
+            log("✅ Пост в ВК опубликован" if vk_ok else "❌ Не удалось опубликовать в ВК")
+            ok = ok and vk_ok
+        return 0 if ok else 1
 
     log("\n🚀 Публикация через Playwright...")
     import asyncio
