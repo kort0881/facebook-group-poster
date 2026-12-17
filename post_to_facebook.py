@@ -138,6 +138,8 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
                     cookie["expires"] = c["expiry"]
                 elif "expirationDate" in c:
                     cookie["expires"] = int(c["expirationDate"])
+                elif c.get("expires", -1) and c.get("expires", -1) > 0:
+                    cookie["expires"] = float(c["expires"])
 
                 if "facebook" not in cookie["domain"] and "fbcdn" not in cookie["domain"]:
                     continue
@@ -217,9 +219,59 @@ async def post_with_playwright(post_text: str, file_path: str | None = None) -> 
             if file_path and os.path.exists(file_path):
                 log(f"📎 Прикрепляем файл: {file_path}")
                 try:
-                    file_input = page.locator('input[type="file"]').first
-                    await file_input.wait_for(state="attached", timeout=5000)
-                    await file_input.set_input_files(file_path)
+                    attached = False
+
+                    # 1) Явный документный input (не пикер фото/видео)
+                    doc_input = page.locator(
+                        'input[type="file"][accept*=".txt"], input[type="file"][accept*="text/plain"]'
+                    )
+                    if await doc_input.count() > 0:
+                        await doc_input.last.set_input_files(file_path)
+                        attached = True
+
+                    # 2) Открываем вложение через меню композера: Ещё -> Файлы
+                    if not attached:
+                        for txt in ("Ещё", "Еще", "More"):
+                            btn = page.locator(
+                                f'[role="dialog"] [role="button"]:has-text("{txt}")'
+                            ).last
+                            try:
+                                if await btn.count() > 0:
+                                    await btn.click(timeout=3000)
+                                    await page.wait_for_timeout(1200)
+                                    break
+                            except Exception:
+                                continue
+                        for txt in ("Файлы", "Файл", "Files", "File"):
+                            item = page.locator(
+                                f'[role="menuitem"]:has-text("{txt}"), '
+                                f'[role="dialog"] [role="button"]:has-text("{txt}")'
+                            ).last
+                            try:
+                                if await item.count() == 0:
+                                    continue
+                                async with page.expect_file_chooser(timeout=5000) as fc_info:
+                                    await item.click(timeout=3000)
+                                chooser = await fc_info.value
+                                await chooser.set_files(file_path)
+                                attached = True
+                                break
+                            except Exception:
+                                continue
+
+                    # 3) Запасной путь: любой input, не заточенный под image/video
+                    if not attached:
+                        inputs = page.locator('input[type="file"]')
+                        n = await inputs.count()
+                        for i in range(n - 1, -1, -1):
+                            acc = (await inputs.nth(i).get_attribute("accept")) or ""
+                            if "image" not in acc and "video" not in acc:
+                                await inputs.nth(i).set_input_files(file_path)
+                                attached = True
+                                break
+
+                    if not attached:
+                        raise RuntimeError("документный input[type=file] не найден")
                     log("✅ Файл прикреплён")
                     await page.wait_for_timeout(3000)
                 except Exception as e:
